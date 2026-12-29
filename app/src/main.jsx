@@ -25,6 +25,7 @@ import FurnitureInspector from './FurnitureInspector';
 import InventoryPanel from './InventoryPanel';
 import useSceneFullscreen from './useSceneFullscreen';
 import BakePanel from './BakePanel';
+import RenderStudioModal from './RenderStudioModal';
 import {showroomSnapshot,restoreShowroom,sceneSignature,transformItems} from './buildTools';
 import {FurnitureLoading} from './FurnitureScene';
 import {assets,freshFurnishing,requireFurnishing,furnishingWarning} from './furnishing';
@@ -88,6 +89,7 @@ const loadSaved = () => {
 
 function Landing({ onPlan, onUpload, onRestore, hasSaved, onStartBlank, cloudCode, onEnableCloud }) {
   const fileRef=useRef(null),[heroView,setHeroView]=useState('inside');
+  const [livePreview, setLivePreview] = useState(false);
   const uploadButtonRef = useRef(null);
   const focusUpload = useRef(false);
   const [sampleId, setSampleId] = useState(samplePlans[0].id);
@@ -113,12 +115,19 @@ function Landing({ onPlan, onUpload, onRestore, hasSaved, onStartBlank, cloudCod
     }
   }, [cloudCode]);
 
-  const roomPreview = <Room data={heroScene} view={heroView} onPose={()=>{}} target={heroTarget} onSelect={setHeroTarget}
-    onItemsChange={items=>setHeroScene(s=>({...s,items}))} onCommit={patch=>setHeroScene(s=>({...s,...patch}))} grid={false}/>;
-  const viewControls = <div className="hh-preview-tools" role="group" aria-label="首页预览视角">
+  const roomPreview = livePreview
+    ? <Room data={heroScene} view={heroView} onPose={()=>{}} target={heroTarget} onSelect={setHeroTarget}
+        onItemsChange={items=>setHeroScene(s=>({...s,items}))} onCommit={patch=>setHeroScene(s=>({...s,...patch}))} grid={false}/>
+    : <div className="hero-static-preview">
+        <img src={publicAsset('/showcase/room-preview.webp')} alt="3D 客厅预览" loading="eager" />
+        <button type="button" className="btn btn-primary hero-activate-btn" onClick={() => setLivePreview(true)}>
+          激活实时 3D 交互预览 ↗
+        </button>
+      </div>;
+  const viewControls = livePreview ? <div className="hh-preview-tools" role="group" aria-label="首页预览视角">
     <button aria-pressed={heroView==='inside'} onClick={()=>setHeroView('inside')}>室内视角</button>
     <button aria-pressed={heroView==='top'} onClick={()=>setHeroView('top')}>俯视视角</button>
-  </div>;
+  </div> : null;
 
   if (isShowcase) {
     return <main id="main-content" className="showcase-home" tabIndex={-1}>
@@ -188,8 +197,8 @@ function App() {
   const hasAI = !isShowcase || !!cloudCode;
   function api(path, body) {
     if (!isShowcase) return localApi(path, body);
-    if (cloudCode && ['plan', 'layouts', 'furnishings'].includes(path)) return cloudRequest(path, cloudCode, body);
-    throw new Error('此功能需要本地版服务。');
+    if (cloudCode && ['plan', 'layouts', 'furnishings', 'design', 'render-preview'].includes(path)) return cloudRequest(path, cloudCode, body);
+    throw new Error('当前为离线演示模式，填写邀请码或自带 API Key 可调用云端 AI。');
   }
 
   const [stage, setStage] = useState('welcome');      // welcome | plan | furnishing | studio
@@ -230,7 +239,23 @@ function App() {
   const [snapRooms, setSnapRooms] = useState(true);
   const [roomEditUndo, setRoomEditUndo] = useState(null);
   const [buildTool,setBuildTool]=useState('drag'),[snap,setSnap]=useState(0),[walk,setWalk]=useState(false),[exporting,setExporting]=useState(false),[productBake,setProductBake]=useState(null);
+  const [renderOpen, setRenderOpen] = useState(false);
+  const [renderSnapshot, setRenderSnapshot] = useState('');
   const roomBridge=useRef(null),inventoryDrop=useRef(null);
+  const showLocalBake = !isShowcase && import.meta.env.VITE_ENABLE_LOCAL_BAKE === '1';
+
+  function openRenderStudio() {
+    if (!roomBridge.current?.captureSnapshot) {
+      setMessage('请先切换到「室内」或「俯视」3D 视角，再生成 AI 实景图。');
+      return;
+    }
+    try {
+      setRenderSnapshot(roomBridge.current.captureSnapshot(0.92));
+      setRenderOpen(true);
+    } catch {
+      setMessage('3D 视口截图失败，请稍后重试。');
+    }
+  }
   const {frameRef,fullscreen,toggle:toggleFullscreen}=useSceneFullscreen();
 
   const headerUploadRef=useRef(null);
@@ -898,13 +923,18 @@ function App() {
                 <div className="canvas-overlay">
                   <div className="float-tools">
                     <FurnitureLoading/>
+                    {view === 'inside' && (
+                      <button className="btn-primary render-trigger-btn" onClick={openRenderStudio}>
+                        ✨ 生成 AI 实景图
+                      </button>
+                    )}
                     <button aria-pressed={fullscreen} onClick={toggleFullscreen}>{fullscreen?'退出全屏':'全屏视角'}</button>
                     <button onClick={() => { delete cameraPoses.current[poseKey]; setCameraReset(n => n+1); }}>重置视角</button>
                     {view === 'top' && <button aria-pressed={grid} className={grid ? 'active' : ''}
                       onClick={() => setGrid(!grid)}>{grid ? '500mm 网格 · 开' : '500mm 网格 · 关'}</button>}
-                    {view === 'inside' && <span className="status-chip">{targetName ? `已选中：${targetName}` : '实时3D · 窗外景观示意'}</span>}
+                    {view === 'inside' && <span className="status-chip">{targetName ? `已选中：${targetName}` : '实时3D · 按需渲染'}</span>}
                   </div>
-                  <div className="drag-tip">{walk?'室内漫游 · W A S D 移动 · 拖拽看向 · 点“退出漫游”继续摆放':scene.furnishingApplied ? '点选物件可移动、旋转、替换或删除':'点选墙面编辑 · 拖拽旋转视角 · 滚轮缩放'}</div>
+                  <div className="drag-tip">{walk?'室内漫游 · W A S D 移动 · 拖拽看向 · 点“退出漫游”继续摆放':scene.furnishingApplied ? '点选物件可移动（自动靠墙吸附）、旋转、替换或删除':'点选墙面编辑 · 拖拽旋转视角 · 滚轮缩放'}</div>
                 </div>
               </div>
             )}
@@ -1222,7 +1252,9 @@ function App() {
                         {voiceState && <p className={voiceState.status === 'error' ? 'notice warn' : 'card-sub'}>{voiceState.text}</p>}
                       </div>
                       <div className="example-chips">
-                        {['换成奶油风', '做双眼皮吊顶', '80cm 浅灰哑光砖', '沙发前铺地毯', '加一盏落地灯']
+                        {(scene.furnishingApplied
+                          ? ['换成奶油风', '把沙发换成墨绿色', '加一盆绿植', '茶几往左移 30cm', '做双眼皮吊顶']
+                          : ['换成奶油风', '做双眼皮吊顶', '80cm 浅灰哑光砖', '沙发前铺地毯', '加一盏落地灯'])
                           .map(text => <button key={text} onClick={() => setCommand(text)}>{text}</button>)}
                       </div>
                       <small>未配置模型密钥时由内置中文规则引擎解析，不会产生编造的商品或尺寸。</small>
@@ -1243,12 +1275,20 @@ function App() {
               <InventoryPanel scene={scene} onItems={commitItems} onSelect={selectTarget} onMessage={setMessage}
                 dropRef={inventoryDrop} open={shelfOpen} onToggle={() => setShelfOpen(open => !open)}
                 toggleRef={shelfToggleRef} onBakeProduct={entry => setProductBake({ entry, roomKey: active, nonce: Date.now() })} />
-              {!isShowcase && <BakePanel key={active} roomKey={active} scene={scene} bridge={roomBridge} onPrepare={prepareBake}
+              {showLocalBake && <BakePanel key={active} roomKey={active} scene={scene} bridge={roomBridge} onPrepare={prepareBake}
                 onExportDone={() => setExporting(false)} onApply={applyBake} onMessage={setMessage} productRequest={productBake} />}
             </div>
           )}
         </main>
       )}
+
+      <RenderStudioModal
+        open={renderOpen}
+        onClose={() => setRenderOpen(false)}
+        snapshot={renderSnapshot}
+        scene={scene}
+        onRequestCloud={payload => api('render-preview', payload)}
+      />
 
       {toast && <div className="toast" role="status">{toast}</div>}
     </>

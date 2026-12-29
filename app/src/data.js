@@ -273,7 +273,7 @@ export function interpretCommand(text, scene = {}) {
   const keepSofa = /保留沙发|沙发不动|锁定沙发|不要动沙发/.test(input);
   if (/锁定/.test(input)) { patch.locked = true; notes.push('锁定沙发规格和摆位'); }
   if (/解锁/.test(input)) { patch.locked = false; notes.push('解除沙发锁定'); }
-  if (!scene.locked && !keepSofa && /沙发|挪|移动|靠|摆/.test(input)) {
+  if (!scene.furnishingApplied && !scene.locked && !keepSofa && /沙发|挪|移动|靠|摆/.test(input)) {
     const width = scene.width || 4.8;
     if (/左边|靠左|往左|向左/.test(input)) { patch.sofaX = -width * .28; notes.push('沙发移到左侧'); }
     else if (/右边|靠右|往右|向右/.test(input)) { patch.sofaX = width * .28; notes.push('沙发移到右侧'); }
@@ -281,6 +281,58 @@ export function interpretCommand(text, scene = {}) {
     if (/转|旋转|朝向/.test(input)) { patch.sofaAngle = (scene.sofaAngle || 0) + 90; notes.push('沙发旋转 90°'); }
   }
   if (keepSofa) notes.push('保留沙发原位置');
+
+  // 7b) 新版全屋多物件操控（itemOps：添加 / 删除 / 换色 / 移动）
+  if (scene.furnishingApplied && Array.isArray(scene.items)) {
+    const ops = [];
+    const assetKeywords = [
+      [['绿植', '盆栽', '植物'], 'plant', '盆栽绿植'],
+      [['落地灯'], 'floor-lamp', '暖光落地灯'],
+      [['台灯'], 'desk-lamp', '可调节台灯'],
+      [['茶几'], 'coffee', '茶几'],
+      [['休闲椅', '单椅', '椅子'], 'armchair', '休闲椅'],
+      [['沙发'], 'sofa', '沙发'],
+      [['边几'], 'side', '边几'],
+      [['收纳柜', '边柜', '柜子'], 'cabinet', '收纳柜'],
+      [['挂画', '装饰画'], 'art', '装饰画'],
+      [['花瓶', '花器'], 'vase', '陶瓷花器'],
+    ];
+    const colorMap = [
+      [['墨绿', '深绿', '森林绿'], '#3f5d4b', '墨绿色'],
+      [['鼠尾草', '浅绿', '灰绿'], '#8ea693', '鼠尾草绿'],
+      [['焦糖', '棕', '驼色'], '#9e6844', '焦糖棕'],
+      [['米白', '奶白', '象牙白'], '#e9e1d2', '米白色'],
+      [['雾蓝', '灰蓝', '浅蓝'], '#7e97a8', '雾霾蓝'],
+      [['深灰', '炭灰'], '#55585a', '深灰色'],
+      [['暖橘', '陶土', '脏橘'], '#c47b59', '暖陶土色'],
+    ];
+    const matchedAsset = assetKeywords.find(([keys]) => keys.some(k => input.includes(k)));
+    if (matchedAsset) {
+      const [, assetId, label] = matchedAsset;
+      const targetItem = scene.items.find(i => i.assetId === assetId || (assetId === 'sofa' && i.assetId === 'antique-sofa'));
+      if (/加|添|放一|摆一|增加/.test(input) && !/移|挪|换/.test(input)) {
+        ops.push({ op: 'add', assetId });
+        notes.push(`添加${label}`);
+      } else if (targetItem && /删|移除|去掉|不要/.test(input)) {
+        ops.push({ op: 'remove', id: targetItem.id });
+        notes.push(`移除${targetItem.name}`);
+      } else if (targetItem) {
+        const colorHit = colorMap.find(([keys]) => keys.some(k => input.includes(k)));
+        if (colorHit && /换|改|调|色/.test(input)) {
+          ops.push({ op: 'recolor', id: targetItem.id, color: colorHit[1] });
+          notes.push(`${targetItem.name}换为${colorHit[2]}`);
+        }
+        const distMatch = input.match(/(\d+(?:\.\d+)?)\s*(cm|厘米|m|米)/i);
+        const step = distMatch ? (distMatch[2].toLowerCase().startsWith('c') || distMatch[2] === '厘米' ? Number(distMatch[1]) / 100 : Number(distMatch[1])) : 0.35;
+        if (/往左|向左|靠左/.test(input)) { ops.push({ op: 'move', id: targetItem.id, dx: -step }); notes.push(`${targetItem.name}向左移 ${Math.round(step * 100)}cm`); }
+        else if (/往右|向右|靠右/.test(input)) { ops.push({ op: 'move', id: targetItem.id, dx: step }); notes.push(`${targetItem.name}向右移 ${Math.round(step * 100)}cm`); }
+        else if (/往前|向前|靠前/.test(input)) { ops.push({ op: 'move', id: targetItem.id, dz: step }); notes.push(`${targetItem.name}向前移 ${Math.round(step * 100)}cm`); }
+        else if (/往后|向后|靠窗|靠后/.test(input)) { ops.push({ op: 'move', id: targetItem.id, dz: -step }); notes.push(`${targetItem.name}向后移 ${Math.round(step * 100)}cm`); }
+        else if (/转|旋转/.test(input)) { ops.push({ op: 'move', id: targetItem.id, rotation: targetItem.rotation + 90 }); notes.push(`${targetItem.name}旋转 90°`); }
+      }
+    }
+    if (ops.length) patch.itemOps = ops;
+  }
 
   // 8) 一句都没听懂时给出明确反馈，而不是静默无操作
   if (!Object.keys(patch).length) {

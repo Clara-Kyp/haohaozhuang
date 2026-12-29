@@ -6,7 +6,7 @@ import {assets,changeItem} from './furnishing';
 import Rug from './Rug';
 import ProductMesh from './ProductMesh';
 import {ProceduralItem} from './RoomFurniture';
-import {transformItems,sourceModelSignature} from './buildTools';
+import {transformItems,slideTransformItems,sourceModelSignature} from './buildTools';
 
 class AssetBoundary extends React.Component{
   state={error:false};
@@ -19,7 +19,7 @@ function Model({item,asset}){
   const {scene}=useGLTF(asset.url.startsWith('/models/') ? publicAsset(asset.url) : asset.url);
   const model=useMemo(()=>{
     const root=scene.clone(true);
-    root.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;if(item.color){const tint=m=>{const result=m.clone();result.color?.lerp(new THREE.Color(item.color),.45);return result;};o.material=Array.isArray(o.material)?o.material.map(tint):tint(o.material);}}});
+    root.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;if(item.color){const tint=m=>{const result=m.clone();if(result.color){const target=new THREE.Color(item.color);result.color.lerp(target,m.map?.isTexture?.3:.42);}return result;};o.material=Array.isArray(o.material)?o.material.map(tint):tint(o.material);}}});
     const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
     return {root,size,offset:[-center.x,-box.min.y,-center.z]};
   },[scene,item.color]);
@@ -48,22 +48,25 @@ function Parametric({item,asset}){
   </group>;
   return <TintedProcedural item={item} asset={asset}/>;
 }
-function Instance({item,items,onSelect,onChange,selected,orbit,onError,onPreview,tool,walk,register,bakeModel,preferOriginal}){
+function Instance({item,items,sceneData,snap,onSelect,onChange,selected,orbit,onError,onPreview,tool,walk,register,bakeModel,preferOriginal,onInvalid}){
   const [draft,setDraft]=useState(null),drag=useRef(null),moved=useRef(false);
   const plane=useMemo(()=>new THREE.Plane(new THREE.Vector3(0,1,0),-item.elevation),[item.elevation]);
   const hit=useMemo(()=>new THREE.Vector3(),[]),asset=assets[item.assetId];
   useEffect(()=>()=>{if(drag.current&&orbit.current)orbit.current.enabled=true;},[orbit]);
   const setRef=useCallback(node=>register(item.id,node),[register,item.id]);
   const down=e=>{e.stopPropagation();onSelect(item.id);if(item.locked||tool!=='drag'||walk)return;if(!e.ray.intersectPlane(plane,hit))return;
-    drag.current={px:hit.x,pz:hit.z,x:item.x,z:item.z,next:null};moved.current=false;if(orbit.current)orbit.current.enabled=false;e.target.setPointerCapture?.(e.pointerId);};
+    drag.current={px:hit.x,pz:hit.z,x:item.x,z:item.z,nextItems:null};moved.current=false;if(orbit.current)orbit.current.enabled=false;e.target.setPointerCapture?.(e.pointerId);};
   const move=e=>{if(!drag.current)return;e.stopPropagation();if(!e.ray.intersectPlane(plane,hit))return;
-    const p=drag.current;const next={x:p.x+hit.x-p.px,z:p.z+hit.z-p.pz};p.next=next;
-    if(Math.abs(next.x-p.x)+Math.abs(next.z-p.z)>.02)moved.current=true;setDraft(next);onPreview(changeItem(items,item.id,next));};
+    const p=drag.current;const raw={x:p.x+hit.x-p.px,z:p.z+hit.z-p.pz};
+    if(Math.abs(raw.x-p.x)+Math.abs(raw.z-p.z)>.02)moved.current=true;
+    const res=slideTransformItems(sceneData,item.id,raw,snap,true);
+    if(res.items){const updated=res.items.find(i=>i.id===item.id);p.nextItems=res.items;setDraft({x:updated.x,z:updated.z,rotation:updated.rotation});onPreview(res.items);}
+    else if(res.warning){onInvalid?.(res.warning);}};
   const up=(e,cancel=false)=>{if(!drag.current)return;e.stopPropagation();const p=drag.current;drag.current=null;e.target.releasePointerCapture?.(e.pointerId);if(orbit.current)orbit.current.enabled=true;setDraft(null);onPreview(null);
-    if(!cancel&&moved.current&&p.next)onChange(changeItem(items,item.id,p.next));};
+    if(!cancel&&moved.current&&p.nextItems)onChange(p.nextItems);};
   if(!asset)return null;
   const candidate=item.bakedModel||bakeModel,baked=!preferOriginal&&candidate?.signature===sourceModelSignature(item)?candidate:null;
-  return <group ref={setRef} name={'RV_ITEM__'+item.id} userData={{rvRole:'item',rvItemId:item.id,rvReconstruction:item.productModel?.type==='image_reconstruction'}} position={[draft?.x??item.x,item.elevation,draft?.z??item.z]} rotation={[0,item.rotation*Math.PI/180,0]}
+  return <group ref={setRef} name={'RV_ITEM__'+item.id} userData={{rvRole:'item',rvItemId:item.id,rvReconstruction:item.productModel?.type==='image_reconstruction'}} position={[draft?.x??item.x,item.elevation,draft?.z??item.z]} rotation={[0,(draft?.rotation??item.rotation)*Math.PI/180,0]}
     onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={e=>up(e,true)} onClick={e=>{e.stopPropagation();if(!moved.current)onSelect(item.id);}}>
     <AssetBoundary name={item.name} assetId={item.assetId+':'+(item.productModel?.url||item.productModel?.id||'')} onError={onError}>
       <Suspense fallback={<mesh userData={{loadingPlaceholder:true}} position={[0,item.height/2,0]}><boxGeometry args={[item.width,item.height,item.depth]}/><meshBasicMaterial color="#bfc8bf" wireframe/></mesh>}>
@@ -81,8 +84,8 @@ export default function FurnitureScene({data,target,onSelect,onChange,orbit,onEr
   useEffect(()=>{setObject(objects.current.get(target)||null);setPreview(null);pending.current=null;},[target]);
   const item=data.items?.find(i=>i.id===target);
   const patch=()=>({x:object.position.x,z:object.position.z,elevation:object.position.y,rotation:object.rotation.y*180/Math.PI});
-  const change=()=>{if(!object||!item)return;try{const p=patch(),items=transformItems(data,target,p,snap);pending.current=items;setPreview(items);}catch(e){pending.current=null;object.position.set(item.x,item.elevation,item.z);object.rotation.set(0,item.rotation*Math.PI/180,0);onInvalid?.(e.message);}};
-  return <group>{(preview||data.items||[]).map(item=><Instance key={item.id} item={item} items={data.items} onSelect={onSelect} onChange={onChange} selected={target===item.id} orbit={orbit} onError={onError} onPreview={setPreview} tool={tool} walk={walk} register={register} bakeModel={data.bake?.assets?.[item.id]} preferOriginal={preferOriginal}/>)}
+  const change=()=>{if(!object||!item)return;const p=patch(),res=slideTransformItems(data,target,p,snap,tool==='translate');if(res.items){const updated=res.items.find(i=>i.id===target);object.position.set(updated.x,updated.elevation,updated.z);object.rotation.set(0,updated.rotation*Math.PI/180,0);pending.current=res.items;setPreview(res.items);}else{pending.current=null;object.position.set(item.x,item.elevation,item.z);object.rotation.set(0,item.rotation*Math.PI/180,0);onInvalid?.(res.warning);}};
+  return <group>{(preview||data.items||[]).map(item=><Instance key={item.id} item={item} items={data.items} sceneData={data} snap={snap} onSelect={onSelect} onChange={onChange} selected={target===item.id} orbit={orbit} onError={onError} onPreview={setPreview} tool={tool} walk={walk} register={register} bakeModel={data.bake?.assets?.[item.id]} preferOriginal={preferOriginal} onInvalid={onInvalid}/>)}
    {object&&item&&!item.locked&&tool!=='drag'&&!walk&&<TransformControls object={object} mode={tool==='rotate'?'rotate':'translate'} space="world" showX={tool!=='rotate'} showY showZ={tool!=='rotate'} translationSnap={snap||null} rotationSnap={Math.PI/12} size={.8} onMouseDown={()=>{pending.current=null;if(orbit.current)orbit.current.enabled=false;}} onObjectChange={change} onMouseUp={()=>{const next=pending.current;pending.current=null;setPreview(null);if(orbit.current)orbit.current.enabled=true;if(next)onChange(next);}} userData={{editorOnly:true}}/>}
   </group>;
 }

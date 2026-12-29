@@ -11,7 +11,8 @@
  */
 import { create } from 'zustand';
 import { getStyleProfile } from './styleProfiles.js';
-import { furnishingWarning,newItem,assets } from './furnishing.js';
+import { furnishingWarning,newItem,assets,changeItem,removeItem } from './furnishing.js';
+import { slideTransformItems } from './buildTools.js';
 import { sanitizeTv, wallObjectWarning } from './wallObjects.js';
 import {
   materials, preset, faceNames, ceilingTypes, rugPositions,
@@ -96,6 +97,59 @@ export function proposalPatch(value, scene) {
     if (Number.isFinite(input[key]) && Math.abs(input[key]) <= 360) patch[key] = input[key];
   }
   if (input.tv) { const tv = sanitizeTv(input.tv, scene.tv); if (tv) patch.tv = tv; }
+  if (scene.furnishingApplied && Array.isArray(input.itemOps) && input.itemOps.length) {
+    let items = [...(patch.items || scene.items || [])];
+    const workScene = { ...scene, ...patch, items };
+    let changed = false;
+    for (const op of input.itemOps.slice(0, 12)) {
+      if (!op || typeof op !== 'object') continue;
+      if (op.op === 'add' && typeof op.assetId === 'string' && assets[op.assetId]) {
+        const created = newItem(op.assetId, { ...workScene, items }, op.parentId || null);
+        if (created) {
+          if (typeof op.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(op.color)) created.color = op.color;
+          items = [...items, created];
+          changed = true;
+        }
+      } else if (op.op === 'remove' && typeof op.id === 'string') {
+        const target = items.find(i => i.id === op.id);
+        if (target && !target.locked) {
+          items = removeItem(items, op.id);
+          changed = true;
+        }
+      } else if (op.op === 'recolor' && typeof op.id === 'string' && typeof op.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(op.color)) {
+        const target = items.find(i => i.id === op.id);
+        if (target && !target.locked) {
+          items = changeItem(items, op.id, { color: op.color, bakedModel: null });
+          changed = true;
+        }
+      } else if (op.op === 'move' && typeof op.id === 'string') {
+        const target = items.find(i => i.id === op.id);
+        if (target && !target.locked) {
+          const movePatch = {};
+          if (Number.isFinite(op.x)) movePatch.x = op.x;
+          else if (Number.isFinite(op.dx)) movePatch.x = target.x + op.dx;
+          if (Number.isFinite(op.z)) movePatch.z = op.z;
+          else if (Number.isFinite(op.dz)) movePatch.z = target.z + op.dz;
+          if (Number.isFinite(op.rotation)) movePatch.rotation = op.rotation;
+          const res = slideTransformItems({ ...workScene, items }, op.id, movePatch, 0, true);
+          if (res.items) { items = res.items; changed = true; }
+        }
+      } else if (op.op === 'resize' && typeof op.id === 'string') {
+        const target = items.find(i => i.id === op.id);
+        if (target && !target.locked) {
+          const sizePatch = {};
+          for (const k of ['width', 'depth', 'height']) {
+            if (Number.isFinite(op[k]) && op[k] >= .05 && op[k] <= 6) sizePatch[k] = op[k];
+          }
+          if (Object.keys(sizePatch).length) {
+            const candidate = changeItem(items, op.id, { ...sizePatch, bakedModel: null });
+            if (!furnishingWarning(candidate, workScene)) { items = candidate; changed = true; }
+          }
+        }
+      }
+    }
+    if (changed) patch.items = items;
+  }
   return patch;
 }
 

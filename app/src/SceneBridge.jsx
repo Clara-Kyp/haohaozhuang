@@ -12,14 +12,29 @@ function exportClone(node){
 export default function SceneBridge({bridge,data}){
  const {scene,camera,gl}=useThree();
  useEffect(()=>{if(!bridge)return;
-  bridge.current={project(clientX,clientY){const r=gl.domElement.getBoundingClientRect(),ndc=new THREE.Vector2((clientX-r.left)/r.width*2-1,-(clientY-r.top)/r.height*2+1),ray=new THREE.Raycaster();ray.setFromCamera(ndc,camera);const hit=new THREE.Vector3();return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),hit)?{x:hit.x,z:hit.z}:null;},async export(){
-   const root=new THREE.Group();root.name='RoomvoiceBakeSource';
-   const room=scene.getObjectByName('RV_ROOM');if(!room)throw new Error('房间外壳未准备好。');root.add(exportClone(room));
-   for(const item of data.items||[]){const obj=scene.getObjectByName('RV_ITEM__'+item.id);if(!obj)throw new Error(item.name+'的模型尚未加载。');root.add(exportClone(obj));}
-   root.updateMatrixWorld(true);
-   const binary=await new GLTFExporter().parseAsync(root,{binary:true,onlyVisible:false,trs:true,includeCustomExtensions:true});
-   return {binary,manifest:{version:1,sourceSignature:sceneSignature(data),roomSignature:roomSignature(data),scene:{width:data.width,depth:data.depth,height:data.height,faces:data.faces,ceiling:data.ceiling},items:(data.items||[]).map(i=>({id:i.id,name:i.name,width:i.width,depth:i.depth,height:i.height,x:i.x,z:i.z,elevation:i.elevation,rotation:i.rotation,signature:sourceModelSignature(i),inventoryId:i.inventoryId,sourceUrl:i.product?.sourceUrl,reconstruction:i.productModel?.type==='image_reconstruction'}))}};
-  }};return()=>{bridge.current=null;};
+  bridge.current={
+   project(clientX,clientY){const r=gl.domElement.getBoundingClientRect(),ndc=new THREE.Vector2((clientX-r.left)/r.width*2-1,-(clientY-r.top)/r.height*2+1),ray=new THREE.Raycaster();ray.setFromCamera(ndc,camera);const hit=new THREE.Vector3();return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),hit)?{x:hit.x,z:hit.z}:null;},
+   /** 按需同步截取当前 3D 视口高清画面（临时隐藏选中线框等编辑器辅助元素），无需常开 preserveDrawingBuffer。 */
+   captureSnapshot(quality = 0.92){
+    const hidden = [];
+    scene.traverse(o => { if (o.visible && o.userData.editorOnly) { hidden.push(o); o.visible = false; } });
+    try {
+     gl.render(scene, camera);
+     return gl.domElement.toDataURL('image/jpeg', quality);
+    } finally {
+     hidden.forEach(o => { o.visible = true; });
+     gl.render(scene, camera);
+    }
+   },
+   async export(){
+    const root=new THREE.Group();root.name='RoomvoiceBakeSource';
+    const room=scene.getObjectByName('RV_ROOM');if(!room)throw new Error('房间外壳未准备好。');root.add(exportClone(room));
+    for(const item of data.items||[]){const obj=scene.getObjectByName('RV_ITEM__'+item.id);if(!obj)throw new Error(item.name+'的模型尚未加载。');root.add(exportClone(obj));}
+    root.updateMatrixWorld(true);
+    const binary=await new GLTFExporter().parseAsync(root,{binary:true,onlyVisible:false,trs:true,includeCustomExtensions:true});
+    return {binary,manifest:{version:1,sourceSignature:sceneSignature(data),roomSignature:roomSignature(data),scene:{width:data.width,depth:data.depth,height:data.height,faces:data.faces,ceiling:data.ceiling},items:(data.items||[]).map(i=>({id:i.id,name:i.name,width:i.width,depth:i.depth,height:i.height,x:i.x,z:i.z,elevation:i.elevation,rotation:i.rotation,signature:sourceModelSignature(i),inventoryId:i.inventoryId,sourceUrl:i.product?.sourceUrl,reconstruction:i.productModel?.type==='image_reconstruction'}))}};
+   }
+  };return()=>{bridge.current=null;};
  },[scene,camera,gl,bridge,data]);return null;
 }
 export function BakedShell({url,onSelect,width,depth,height,full=false}){

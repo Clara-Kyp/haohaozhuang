@@ -12,7 +12,7 @@
  * 6. 使用独立物件与 glTF/PBR 资源，支持确认陈设后的逐件编辑。
  */
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import { OrbitControls, RoundedBox } from '@react-three/drei';
+import { OrbitControls, RoundedBox, ContactShadows } from '@react-three/drei';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { materials, paintSwatches } from './store';
@@ -33,7 +33,7 @@ import {roomSignature,sceneSignature} from './buildTools';
  * 从而覆盖 CameraRig 设置的正交相机、丢掉当前机位。
  */
 const DEFAULT_CAMERA = { position: [2.2, 1.62, 2.4], fov: 62, near: .04, far: 120 };
-const DEFAULT_GL = { preserveDrawingBuffer: true, antialias: true };
+const DEFAULT_GL = { preserveDrawingBuffer: false, antialias: true, powerPreference: 'high-performance' };
 
 /** 一个可复用的长方体：统一处理阴影、点击选中与材质粗糙度 */
 function Block({ size, position, color, roughness, rotation, onClick, transparent, opacity, surface, tileCm }) {
@@ -112,7 +112,7 @@ function CameraRig({ view, width: w, depth: d, pose, onPose, orbit, cameraReset,
   }, [view, w, d, size.width, size.height, set, persp, ortho, isTop, invalidate, cameraReset,walk]);
 
   useFrame((_, delta) => {
-    if(walk&&controls.current&&!active.current){const c=controls.current,forward=c.target.clone().sub(c.object.position).setY(0).normalize(),right=forward.clone().cross(new THREE.Vector3(0,1,0)),move=new THREE.Vector3();if(keys.current.has('w')||keys.current.has('arrowup'))move.add(forward);if(keys.current.has('s')||keys.current.has('arrowdown'))move.sub(forward);if(keys.current.has('d')||keys.current.has('arrowright'))move.add(right);if(keys.current.has('a')||keys.current.has('arrowleft'))move.sub(right);if(move.lengthSq()){move.normalize().multiplyScalar(Math.min(delta,.05)*1.7);const old=c.object.position.clone();c.object.position.add(move);c.object.position.x=THREE.MathUtils.clamp(c.object.position.x,-w/2+.2,w/2-.2);c.object.position.z=THREE.MathUtils.clamp(c.object.position.z,-d/2+.2,d/2-.2);c.object.position.y=1.62;c.target.add(c.object.position.clone().sub(old));c.update();}}
+    if(walk&&controls.current&&!active.current){const c=controls.current,forward=c.target.clone().sub(c.object.position).setY(0).normalize(),right=forward.clone().cross(new THREE.Vector3(0,1,0)),move=new THREE.Vector3();if(keys.current.has('w')||keys.current.has('arrowup'))move.add(forward);if(keys.current.has('s')||keys.current.has('arrowdown'))move.sub(forward);if(keys.current.has('d')||keys.current.has('arrowright'))move.add(right);if(keys.current.has('a')||keys.current.has('arrowleft'))move.sub(right);if(move.lengthSq()){move.normalize().multiplyScalar(Math.min(delta,.05)*1.7);const old=c.object.position.clone();c.object.position.add(move);c.object.position.x=THREE.MathUtils.clamp(c.object.position.x,-w/2+.2,w/2-.2);c.object.position.z=THREE.MathUtils.clamp(c.object.position.z,-d/2+.2,d/2-.2);c.object.position.y=1.62;c.target.add(c.object.position.clone().sub(old));c.update();invalidate();}}
     if (!active.current || !controls.current) return;
     const k = 1 - Math.exp(-5 * Math.min(delta, .05)); // 帧率无关的指数缓动
     const camera = isTop ? ortho : persp;
@@ -122,6 +122,8 @@ function CameraRig({ view, width: w, depth: d, pose, onPose, orbit, cameraReset,
     if (camera.position.distanceTo(desiredPosition.current) < .012 &&
         controls.current.target.distanceTo(desiredTarget.current) < .012) {
       active.current = false;
+    } else {
+      invalidate();
     }
   });
 
@@ -278,19 +280,25 @@ export default function Room({ data, view, onReady, onSelect, pose, onPose, onCo
   const fullBake=validBake&&data.buildMode==='showroom'&&data.bake.sourceSignature===sceneSignature(data);
   const roomUrl=validBake?(fullBake?data.bake.room.showroom:data.bake.room.build):null;
 
+  const shadowKey = useMemo(() => (data.items || []).map(i => `${i.id}:${i.x.toFixed(2)}:${i.z.toFixed(2)}:${i.rotation}`).join('|') + `:${w}:${d}:${data.sofaX}:${data.sofaZ}`, [data.items, w, d, data.sofaX, data.sofaZ]);
+
   return (
-    <Canvas shadows="percentage" dpr={[1, 1.7]} gl={DEFAULT_GL} camera={DEFAULT_CAMERA}>
-      <color attach="background" args={['#d9e4ec']} />
-      <ambientLight intensity={.18} />
-      <hemisphereLight args={['#e5edfa', '#bfa68a', .65]} />
-      <directionalLight position={[w * .15, h * 1.3, -d * 1.1]} intensity={3.8} color="#fff0d8" castShadow
-        shadow-radius={3} shadow-mapSize={[2048, 2048]} shadow-normalBias={.018} shadow-bias={-.00015}
+    <Canvas frameloop="demand" shadows="percentage" dpr={[1, 1.5]} gl={DEFAULT_GL} camera={DEFAULT_CAMERA}>
+      <color attach="background" args={['#e5ecf2']} />
+      <ambientLight intensity={.24} color="#fffcf7" />
+      <hemisphereLight args={['#eef4ff', '#cbb49a', .78]} />
+      <directionalLight position={[w * .22, h * 1.45, -d * 1.15]} intensity={3.2} color="#fff1dc" castShadow
+        shadow-radius={4} shadow-mapSize={[2048, 2048]} shadow-normalBias={.02} shadow-bias={-.00018}
         shadow-camera-near={.1} shadow-camera-far={25}
         shadow-camera-left={-w} shadow-camera-right={w} shadow-camera-top={h * 2} shadow-camera-bottom={-h * 2} />
-      <rectAreaLight position={[0, h * .58, -d / 2 + .12]} intensity={4} color="#e4edff"
-        width={w * .6} height={h * .55} rotation={[0, Math.PI, 0]} />
-      <pointLight position={[w * .15, h * .8, d * .1]} intensity={8} color="#ffe5c4" distance={12} decay={2} />
+      <rectAreaLight position={[0, h * .58, -d / 2 + .12]} intensity={4.8} color="#eef4ff"
+        width={w * .62} height={h * .58} rotation={[0, Math.PI, 0]} />
+      <pointLight position={[w * .1, h * .82, d * .12]} intensity={6.5} color="#ffe8cb" distance={14} decay={2} />
       <SceneRenderer renderRef={renderRef} isTop={isTop} />
+      {!isTop && !roomUrl && (
+        <ContactShadows key={shadowKey} position={[0, .002, 0]} opacity={.34} scale={Math.max(w, d) * 1.35}
+          blur={2.1} far={1.8} resolution={512} frames={1} color="#2f251b" />
+      )}
 
       <CameraRig view={view} width={w} depth={d} pose={pose} onPose={onPose} orbit={orbit} cameraReset={cameraReset} walk={walk} />
       <SceneBridge bridge={bridge} data={data}/>

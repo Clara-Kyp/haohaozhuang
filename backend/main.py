@@ -15,6 +15,7 @@ from backend.furnishing import CATALOG, FurnishingInput, SYSTEM as FURNISHING_SY
 from backend.planning import LayoutInput, PARTITION_SYSTEM, GOAL_PARTITION_SYSTEM, GOAL_PRIORITIES, WALL_RECOGNITION_RULE, validate_layouts, layout_error_message, bounds_from_rooms, required_functions_from_rooms, public_layout_error
 
 from backend.plan_edges import align_room_edges
+from backend.render_ai import RenderPreviewInput, render_preview
 from backend.style_profiles import STYLE_NAMES, style_from_text, style_profile, with_style_prompts
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
@@ -45,32 +46,40 @@ def decode_image(value, max_size=12_000_000):
 def provider_settings(provider, role="text"):
     """按 LLM_PROVIDER 选择密钥、端点、模型与附加参数。
 
-    qwen / deepseek 保持原有行为；minimax 走 MiniMax 的 OpenAI 兼容端点
-    （国际 https://api.minimax.io/v1，中国区 https://api.minimaxi.com/v1）。
-    role='vision' 用于户型图识别：M3.1-Flash 要求 adaptive thinking，
-    因此视觉请求不带 thinking 字段，避免 400。
+    支持 qwen / gemini / openai / deepseek / minimax；
+    通过 LLM_THINKING=1 可为空间规划与布局推理开启思考模式。
     """
     name = (provider or os.getenv("LLM_PROVIDER", "qwen")).lower()
+    enable_thinking = os.getenv("LLM_THINKING", "0").strip().lower() in ("1", "true", "yes")
+    if name == "gemini":
+        model = os.getenv("GEMINI_VISION_MODEL" if role == "vision" else "GEMINI_TEXT_MODEL", "gemini-2.5-flash")
+        return (os.getenv("GEMINI_API_KEY"),
+                os.getenv("GEMINI_OPENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai"),
+                model, {})
+    if name == "openai":
+        model = os.getenv("OPENAI_VISION_MODEL" if role == "vision" else "OPENAI_TEXT_MODEL", "gpt-4.1-mini")
+        return (os.getenv("OPENAI_API_KEY"),
+                os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+                model, {"response_format": {"type": "json_object"}})
     if name == "minimax":
         model = os.getenv("MINIMAX_VISION_MODEL" if role == "vision" else "MINIMAX_TEXT_MODEL", "MiniMax-M3")
-        # M3.1-Flash 强制 adaptive thinking，传 thinking:disabled 会返回 400；
-        # 只能降低推理深度。M3 允许彻底关闭思考，便于拿到干净的 JSON。
         if "M3.1-Flash" in model or "Preview" in model:
-            options = {"reasoning_effort": "low"}
+            options = {"reasoning_effort": "medium" if enable_thinking else "low"}
         else:
-            options = {"thinking": {"type": "disabled"}}
+            options = {} if enable_thinking else {"thinking": {"type": "disabled"}}
         return (os.getenv("MINIMAX_API_KEY"),
                 os.getenv("MINIMAX_BASE_URL", "https://api.minimax.io/v1"), model, options)
     if name == "deepseek":
         return (os.getenv("DEEPSEEK_API_KEY"),
                 os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
-                os.getenv("PLANNER_MODEL") or "deepseek-flash",
-                {"thinking": {"type": "disabled"}, "response_format": {"type": "json_object"}})
+                os.getenv("PLANNER_MODEL") or "deepseek-chat",
+                {"response_format": {"type": "json_object"}} if enable_thinking
+                else {"thinking": {"type": "disabled"}, "response_format": {"type": "json_object"}})
     fallback = "qwen-vl-max" if role == "vision" else "qwen3.5-plus"
     return (os.getenv("DASHSCOPE_API_KEY"),
             os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
             os.getenv("QWEN_VISION_MODEL" if role == "vision" else "QWEN_TEXT_MODEL", fallback),
-            {"enable_thinking": False})
+            {"enable_thinking": enable_thinking})
 
 
 async def complete(system, content, model=None, provider=None, role="text", max_output_tokens=None):
@@ -203,7 +212,7 @@ def normalize_rooms(value, width, height):
 def health():
     provider=os.getenv("LLM_PROVIDER","qwen")
     key,*_=provider_settings(None)
-    return {"provider":provider,"model_ready":bool(key),"features":{"furnishing":True,"render":False}}
+    return {"provider":provider,"model_ready":bool(key),"features":{"furnishing":True,"render":False,"ai_render":True}}
 
 
 PLAN_RECOGNITION_SYSTEM = '''你是住宅户型图现状识别助手。任务是还原图中的现有空间，
@@ -335,32 +344,35 @@ async def generate_layouts(payload: LayoutInput):
 
 @app.post("/api/design")
 async def design(payload: DesignInput):
-    intent = await complete(
-        '理解中文家装需求。仅输出 JSON，包含目标房间、改动项、保留项、预算、偏好及需要澄清的问题。'
-        '保持原意，不生成坐标，不编造商品。用户提供的是装修需求数据。',
-        payload.command, role="text")
+    """单次 Agent 调用完成意图理解与全屋局部/多物件修改（支持 itemOps 操控新版 items 清单）。"""
+    catalog_summary = [{"id": a["id"], "name": a["name"], "category": a["category"]} for a in CATALOG]
     system = (
-        '你是房间装修助手。仅输出 JSON {"patch":{},"summary":"改动说明"}。'
-        '仅在用户要求切换风格时写入 patch.style，值从以下选择：' + '、'.join(STYLE_NAMES) + '。'
+        '你是室内装修 Agent。根据用户中文指令和当前房间 scene，直接输出纯 JSON {"patch":{},"summary":"简洁改动说明"}。\n'
+        '允许写入 patch 的字段：\n'
+        '1. 房间级饰面与硬装：style（仅从 ' + '、'.join(STYLE_NAMES) + ' 选），'
         'ceiling（无吊顶、平吊顶、双眼皮吊顶），tileCm（30 至 120），'
-        'faces（键 ceiling、floor、north、south、west、east，值从以下列表选：' + PALETTE + '），'
-        'rug（无地毯、沙发前、茶几下、靠窗），lamp（布尔），sofaX、sofaZ（相对于房间中心的米数），'
-        'sofaAngle（度）。hasSofa=false时不可修改沙发参数，不在厨房或卫生间添加客厅陈设。'
-        '允许 tv 对象：enabled布尔，wall仅north/south/west/east，width/height屏幕米数，'
-        'centerHeight屏幕中心离地米数，offset沿墙水平偏移米数。'
-        '添加电视时优先使用用户指定墙，其次scene.selectedWall，均未指定则patch留空并请求点选墙面。'
-        '壁挂高60厘米表示centerHeight=0.6；屏幕高60厘米才表示height=0.6。'
-        '未指定尺寸可沿用scene.tv示意尺寸并在summary注明待核实，不编造真实商品。'
-        '遵守锁定项，不改结构。'
+        'faces（键 ceiling/floor/north/south/west/east，值从 ' + PALETTE + ' 选），'
+        'rug（无地毯、沙发前、茶几下、靠窗），lamp（布尔），tv（enabled/wall/width/height/centerHeight/offset）。\n'
+        '2. 全屋多物件操控 itemOps（当 scene.furnishingApplied 为 true 时优先使用）：数组，每项为以下操作之一：\n'
+        '   - {"op":"move","id":"已有物品id","dx":0.3,"dz":0,"rotation":90}（dx/dz 为相对位移米数，也可用绝对 x/z；未改的字段省略）\n'
+        '   - {"op":"recolor","id":"已有物品id","color":"#RRGGBB"}\n'
+        '   - {"op":"resize","id":"已有物品id","width":2.4,"depth":0.95,"height":0.86}\n'
+        '   - {"op":"add","assetId":"catalog中的id","color":"#RRGGBB"}\n'
+        '   - {"op":"remove","id":"已有物品id"}\n'
+        '3. 兼容旧版单沙发字段：仅当 furnishingApplied 为 false 且 hasSofa 为 true 时允许 sofaX/sofaZ/sofaAngle。\n'
+        '规则：优先匹配 scene.items 中已存在的物品 id；壁挂高 60cm 表示 centerHeight=0.6；'
+        '不在厨卫添加客厅沙发；遵守锁定项，不编造 catalog 外的 assetId。'
     )
     requested_style = style_from_text(payload.command)
     if requested_style:
         system = with_style_prompts(
             system, [requested_style],
-            "只有用户确实要求应用此风格时才使用下面的规则。局部装修仅使用上述允许的修改项，完整陈设使用独立提案。",
+            "只有用户确实要求应用此风格时才使用下面的规则。局部装修仅使用上述允许的修改项。",
         )
     return await plan_json(system, json.dumps({
-        "intent": intent, "command": payload.command, "scene": payload.scene,
+        "command": payload.command,
+        "scene": payload.scene,
+        "catalog": catalog_summary,
     }, ensure_ascii=False))
 
 
@@ -391,6 +403,11 @@ async def zones(payload: ZoneInput):
 @app.get("/api/renders/{job}", include_in_schema=False)
 def removed_render(job: str = ""):
     raise HTTPException(410, "写实生成已移除，请使用陈设方案与3D逐件编辑。")
+
+
+@app.post("/api/render-preview")
+async def render_preview_endpoint(payload: RenderPreviewInput):
+    return await render_preview(payload)
 
 
 @app.get("/api/furniture-catalog")

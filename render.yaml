@@ -22,3 +22,9 @@ services:
         value: https://api.minimaxi.com/v1
       - key: MINIMAX_API_KEY
         sync: false
+      - key: RENDER_PROVIDER
+        value: auto
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DASHSCOPE_API_KEY
+        sync: false

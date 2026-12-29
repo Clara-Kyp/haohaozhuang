@@ -1,4 +1,4 @@
-import {assets,newItem,changeItem,furnishingWarning} from './furnishing.js';
+import {assets,newItem,changeItem,furnishingWarning,extent} from './furnishing.js';
 import {applyProductToItems} from './productTools.js';
 export const copy=value=>structuredClone(value);
 export function roomSignature(scene){return JSON.stringify([scene.width,scene.depth,scene.height,scene.faces,scene.paint,scene.ceiling,scene.drop,scene.band,scene.tileCm,scene.tv]);}
@@ -12,6 +12,63 @@ export function restoreShowroom(scene){
   if(error)throw new Error('样板间与当前房间尺寸不匹配：'+error);
   return {...patch,furnishingApplied:true,buildMode:'showroom'};
 }
+
+const WALL_FACING_ASSETS = new Set(['sofa','antique-sofa','cabinet','bookshelf','wardrobe','console','bed','kitchen','fridge','vanity','toilet','desk']);
+
+/** 靠墙智能吸附：自由拖动接近四面墙 22cm 内时自动贴墙，并对靠墙类家具自动面向室内。 */
+export function snapToWall(item, scene, patch, threshold = 0.22) {
+  const asset = assets[item.assetId];
+  if (!asset || asset.placement === 'surface') return patch;
+  const trial = { ...item, ...patch };
+  const [ex, ez] = extent(trial);
+  const hw = scene.width / 2;
+  const hd = scene.depth / 2;
+  const gap = 0.025;
+  let { x, z } = trial;
+  let rotation = trial.rotation;
+  let snappedWall = null;
+
+  const dWest = (x - ex) - (-hw);
+  const dEast = hw - (x + ex);
+  const dNorth = (z - ez) - (-hd);
+  const dSouth = hd - (z + ez);
+
+  if (Math.abs(dWest) < threshold) { x = -hw + ex + gap; snappedWall = 'west'; }
+  else if (Math.abs(dEast) < threshold) { x = hw - ex - gap; snappedWall = 'east'; }
+
+  if (Math.abs(dNorth) < threshold) { z = -hd + ez + gap; snappedWall = snappedWall || 'north'; }
+  else if (Math.abs(dSouth) < threshold) { z = hd - ez - gap; snappedWall = snappedWall || 'south'; }
+
+  if (snappedWall && WALL_FACING_ASSETS.has(item.assetId) && patch.rotation === undefined) {
+    const targetAngle = snappedWall === 'west' ? 90 : snappedWall === 'east' ? -90 : snappedWall === 'north' ? 0 : 180;
+    const diff = Math.abs(((targetAngle - rotation + 540) % 360) - 180);
+    if (diff < 38) rotation = targetAngle;
+  }
+  return { ...patch, x: Number(x.toFixed(4)), z: Number(z.toFixed(4)), ...(rotation !== item.rotation ? { rotation } : {}) };
+}
+
+/** 平滑贴边移动：直接落点碰撞或越界时，尝试分别沿 X/Z 轴单轴滑动，避免硬弹回原位。 */
+export function slideTransformItems(scene, id, patch, snap = 0, wallSnap = true) {
+  const target = scene.items.find(i => i.id === id);
+  if (!target || target.locked) return { items: scene.items, warning: '' };
+  let candidate = { ...patch };
+  if (wallSnap && (candidate.x !== undefined || candidate.z !== undefined)) {
+    candidate = snapToWall(target, scene, candidate);
+  }
+  try {
+    return { items: transformItems(scene, id, candidate, snap), warning: '' };
+  } catch (err) {
+    if (candidate.x !== undefined && candidate.z !== undefined) {
+      for (const fallback of [{ ...candidate, z: target.z }, { ...candidate, x: target.x }]) {
+        try {
+          return { items: transformItems(scene, id, fallback, snap), warning: '' };
+        } catch {}
+      }
+    }
+    return { items: null, warning: err.message };
+  }
+}
+
 export function transformItems(scene,id,patch,snap=0){
   const target=scene.items.find(i=>i.id===id);if(!target||target.locked)return scene.items;
   const next={...patch};

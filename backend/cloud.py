@@ -21,7 +21,7 @@ ACCESS_CODE_HASHES = (
     *os.environ.get("HAOHAO_INVITE_HASHES", "").encode().split(),
 )
 
-AI_ROUTES = {"/api/plan", "/api/layouts", "/api/furnishings"}
+AI_ROUTES = {"/api/plan", "/api/layouts", "/api/furnishings", "/api/design", "/api/render-preview"}
 MAX_BODY_BYTES = 32_000_000
 REQUESTS_PER_HOUR = 30
 MAX_ACTIVE_REQUESTS = 2
